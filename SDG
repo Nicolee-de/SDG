@@ -1,0 +1,94 @@
+# Colab-ready: Forecast annual CO2 emissions per country (SDG13 prototype)
+# Run in Google Colab. Requires: pandas, scikit-learn, matplotlib, seaborn (optional).
+
+# 1) Install (uncomment if needed in Colab)
+# !pip install -q pandas scikit-learn matplotlib seaborn
+
+import pandas as pd
+import numpy as np
+from sklearn.model_selection import TimeSeriesSplit, GridSearchCV, train_test_split
+from sklearn.ensemble import RandomForestRegressor
+from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
+import matplotlib.pyplot as plt
+import seaborn as sns
+
+# 2) Load data (Our World in Data CO2 dataset)
+# Source: Our World in Data (GitHub repo)
+url = "https://raw.githubusercontent.com/owid/co2-data/master/owid-co2-data.csv"
+df = pd.read_csv(url)
+print("Loaded rows:", len(df))
+df.head()
+
+# 3) Quick filter: pick country
+country = "Ghana"   # change to any country present (e.g., "United States")
+cdf = df[df['country'] == country].copy()
+cdf = cdf.sort_values('year')
+print(country, "years available:", cdf['year'].min(), "-", cdf['year'].max())
+
+# 4) Feature selection (simple baseline): use lagged emissions + population + gdp per capita + energy consumption
+# Ensure required columns exist
+cols_needed = ['year','co2','population','gdp_per_capita','energy_per_capita','energy_consumption']
+for c in cols_needed:
+    if c not in cdf.columns:
+        print("Warning: column missing:", c)
+
+# Build features: previous-year co2 (lag1), 2-year rolling mean, pop, gdp_per_capita
+cdf['co2'] = cdf['co2'].fillna(method='ffill')  # simple imputation
+cdf['co2_lag1'] = cdf['co2'].shift(1)
+cdf['co2_lag2'] = cdf['co2'].shift(2)
+cdf['co2_roll3'] = cdf['co2'].rolling(window=3, min_periods=1).mean().shift(1)
+
+# Keep some socio-economic columns if present, fillna
+for col in ['population','gdp_per_capita','energy_per_capita','energy_consumption']:
+    if col in cdf.columns:
+        cdf[col] = cdf[col].fillna(method='ffill').fillna(0)
+    else:
+        cdf[col] = 0
+
+# Drop rows with NaN target or no lag
+cdf_model = cdf.dropna(subset=['co2','co2_lag1']).copy()
+features = ['co2_lag1','co2_lag2','co2_roll3','population','gdp_per_capita','energy_per_capita','energy_consumption']
+target = 'co2'
+
+print("Modeling rows:", len(cdf_model))
+
+X = cdf_model[features].values
+y = cdf_model[target].values
+
+# 5) Train/test split: time-aware. Use last 5 years as test
+years = cdf_model['year'].values
+test_mask = years >= (years.max()-4)
+X_train, X_test = X[~test_mask], X[test_mask]
+y_train, y_test = y[~test_mask], y[test_mask]
+years_test = years[test_mask]
+
+# 6) Baseline model: RandomForest
+rf = RandomForestRegressor(n_estimators=300, random_state=42)
+rf.fit(X_train, y_train)
+
+# 7) Predict & evaluate
+y_pred = rf.predict(X_test)
+mae = mean_absolute_error(y_test, y_pred)
+mse = mean_squared_error(y_test, y_pred)
+r2 = r2_score(y_test, y_pred)
+
+print(f"Test MAE: {mae:.3f}, RMSE: {mse**0.5:.3f}, R2: {r2:.3f}")
+
+# 8) Plot true vs predicted
+plt.figure(figsize=(8,5))
+plt.plot(years_test, y_test, marker='o', label='Actual')
+plt.plot(years_test, y_pred, marker='o', label='Predicted')
+plt.xlabel('Year'); plt.ylabel('Annual CO2 (metric tons)')
+plt.title(f'{country} — Actual vs Predicted CO2')
+plt.legend(); plt.grid(True)
+plt.show()
+
+# 9) Feature importance
+fi = pd.Series(rf.feature_importances_, index=features).sort_values(ascending=False)
+plt.figure(figsize=(6,4)); sns.barplot(x=fi.values, y=fi.index); plt.title("Feature importances")
+plt.show()
+
+# 10) Quick export (optional)
+results = pd.DataFrame({'year': years_test, 'actual': y_test, 'predicted': y_pred})
+results.to_csv('co2_forecast_results.csv', index=False)
+print("Saved co2_forecast_results.csv")
